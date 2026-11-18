@@ -1,0 +1,14 @@
+# build output (build.bat)
+*.obj
+*.res
+*.exp
+*.lib
+*.pdb
+*.asi
+
+# plugin output, if it is ever run from here
+Outfits/
+Weapons/
+Logs/
+Diagnostics/
+*.tmp

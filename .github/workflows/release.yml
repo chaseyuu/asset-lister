@@ -1,0 +1,62 @@
+# Builds assetlister.asi on GitHub and publishes it as a release.
+# Runs when a v* tag is pushed, or by hand from the Actions tab for an existing tag.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release (for example v1.0.0)"
+        required: true
+
+permissions:
+  contents: write
+  id-token: write       # signed build provenance
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Build
+        shell: cmd
+        run: call build.bat
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ver = $env:TAG.TrimStart('v')
+          $hash = (Get-FileHash assetlister.asi -Algorithm SHA256).Hash.ToLower()
+          $fence = '```'
+          $notes = Get-Content -Raw .github\release-notes.md
+          $notes += "``assetlister.asi`` is built and signed by GitHub Actions from tag ``$env:TAG``. The signature can be checked with the GitHub CLI:`n"
+          $notes += "$fence`ngh attestation verify assetlister.asi --repo $env:GITHUB_REPOSITORY`n$fence`n"
+          $notes += "SHA-256: ``$hash```n"
+          Set-Content -Encoding utf8 notes.md $notes
+          "VER=$ver" >> $env:GITHUB_ENV
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: assetlister.asi
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG assetlister.asi --clobber
+            gh release edit $env:TAG --notes-file notes.md
+          } else {
+            gh release create $env:TAG assetlister.asi --title "Asset Lister $env:VER" --notes-file notes.md
+          }
