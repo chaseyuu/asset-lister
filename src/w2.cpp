@@ -386,6 +386,30 @@ static void writeSnapshot()
     flow("SNAPSHOT", "#%d saved to Outfits\\%s-Outfits.txt", g_snapshots, outStamp().c_str());
 }
 
+// The snapshot key before the outfit is located searches first and writes when the search
+// has finished or after a few seconds, whichever comes first.
+static ULONGLONG g_snapDue = 0;
+
+static void requestSnapshot()
+{
+    if (g_snapDue) return;
+    if (g_set.trackOutfit && !clothesLocated()) {
+        clothesRequestRescan();
+        g_snapDue = GetTickCount64() + 5000;
+        flow("SNAPSHOT", "Outfit not located yet; searching before the snapshot is written");
+        return;
+    }
+    writeSnapshot();
+}
+
+static void snapshotWhenReady()
+{
+    if (!g_snapDue) return;
+    if (!clothesReady() && GetTickCount64() < g_snapDue) return;
+    g_snapDue = 0;
+    writeSnapshot();
+}
+
 static void* localPedSafe()
 {
     __try { return g_getLocalPed(); }
@@ -404,7 +428,8 @@ bool w2ConnectProbe()
             if (hotkeyPressed(g_set.rescanKey, &rescanDown) && g_set.trackOutfit) clothesRequestRescan();
             if (g_set.trackWeapon) probe();
             if (g_set.trackOutfit) clothesFrame(localPedSafe());
-            if (hotkeyPressed(g_set.snapshotKey, &snapDown)) writeSnapshot();
+            if (hotkeyPressed(g_set.snapshotKey, &snapDown)) requestSnapshot();
+            snapshotWhenReady();
         }
         catch (...) {}
         return true;   // false would stop the rest of FiveM's handlers from running
