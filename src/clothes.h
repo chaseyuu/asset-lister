@@ -4,8 +4,11 @@
 
 // Clothing and props of the local ped. Read only.
 
-// Background thread: builds the file maps and finds the layout. True once known or given up.
+// Background thread: builds the file maps and finds the layout.
 bool clothesBackgroundStep();
+
+bool clothesLocated();
+bool clothesReady();
 
 // True when a rescan was asked for.
 bool clothesWantsStep();

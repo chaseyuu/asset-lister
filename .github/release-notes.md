@@ -1,11 +1,10 @@
-A FiveM client plugin that lists the server-streamed files used by the local player, each with its path.
-
-- **Clothing, hair and props.** All 12 component slots and 11 prop anchors. Each entry lists the model `.ydd`, the texture `.ytd` and the collection. Props with embedded textures are supported.
-- **Tattoos.** Read from the ped decoration list used by FiveM's natives. Each entry lists the `.ytd` and its body zone.
-- **Weapons.** The weapon in hand is logged to `Weapons\` automatically, with its model, attached components and `_hi` / `+hi` files.
-- **Scope.** Reads the local ped only. Pointer traversal rejects other ped instances. The server's file list is held in memory to resolve names and is never written to disk.
+- **Outfit search.** The search no longer stops after five minutes. It runs every 10 seconds for five minutes, then once a minute. As a result, the outfit is also located after a long stay on the login or character-selection screen.
+- **Snapshot key.** When the outfit is not yet located, `F10` searches first and then writes the snapshot.
+- **Ped changes.** A respawn or model change before the outfit is located restarts the search. Results read during the change are discarded.
+- **Duplicate files.** When several resources stream the same file, the session log lists all of them.
+- **Messages.** The session log and snapshots state why the outfit or props are not located.
 
 ### Installation
-Place `assetlister.asi` in `%LOCALAPPDATA%\FiveM\FiveM.app\plugins\`. Settings are written to `plugins\assetlister\assetlister.ini` on first start. Not supported on servers with pure mode enabled. See [Safety and ban risk](https://github.com/chaseyuu/asset-lister#safety-and-ban-risk).
+Replace `assetlister.asi` in `%LOCALAPPDATA%\FiveM\FiveM.app\plugins\`. Existing settings are kept. Not supported on servers with pure mode enabled. See [Safety and ban risk](https://github.com/chaseyuu/asset-lister#safety-and-ban-risk).
 
 ### Verification

@@ -18,6 +18,7 @@
 #include <ctime>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include <unordered_set>
 #include <vector>
 #include <share.h>
@@ -38,7 +39,13 @@ static const char* kAnchorName[11] = { "Hats", "Glasses", "Ears", "Mouth", "Left
                                        "Watches", "Bracelets", "Hip", "Left foot", "Right foot" };
 static const int kAnchorOrder[11] = { 0, 1, 2, 6, 7, 3, 4, 5, 8, 9, 10 };
 
-struct Named { std::string file; std::string resource; int comp; };   // comp: slot, or anchor for props
+struct Named
+{
+    std::string file;
+    std::string resource;
+    int comp;   // slot, or anchor for props
+    std::vector<std::string> also;
+};
 
 static std::unordered_map<uint32_t, Named> g_ydd, g_ytd;   // global streaming index -> file
 static std::unordered_map<uint32_t, Named> g_pydd, g_pytd; // the same for prop files
@@ -87,9 +94,12 @@ static Layout getLayout()
 }
 
 static volatile LONG g_found = 0;
-static volatile LONG g_gaveUp = 0;
+static volatile LONG g_slow = 0;
+static ULONGLONG g_nextTry = 0;
 static void* volatile g_pedForScan = nullptr;
 static int g_attempts = 0;
+static const int kFastAttempts = 30;
+static const ULONGLONG kSlowInterval = 60000;
 
 struct NearMiss { int matches = 0; int depth = -1; uint32_t hop0 = 0, hop1 = 0, off = 0; bool w16 = false; };
 static NearMiss g_near;
@@ -150,6 +160,24 @@ static bool parseRaw(const std::string& raw, const char* ext, std::string* key, 
     return true;
 }
 
+static void putNamed(std::unordered_map<uint32_t, Named>* map, uint32_t id, const std::string& file,
+                     const std::string& res, int comp)
+{
+    auto same = [](const std::string& a, const std::string& b) { return _stricmp(a.c_str(), b.c_str()) == 0; };
+    auto it = map->find(id);
+    if (it == map->end()) { (*map)[id] = { file, res, comp, {} }; return; }
+    Named& n = it->second;
+    if (!same(n.resource, res)) {
+        if (std::none_of(n.also.begin(), n.also.end(), [&](const std::string& r) { return same(r, n.resource); }))
+            n.also.push_back(n.resource);
+        n.also.erase(std::remove_if(n.also.begin(), n.also.end(), [&](const std::string& r) { return same(r, res); }),
+                     n.also.end());
+        n.resource = res;
+    }
+    n.file = file;
+    n.comp = comp;
+}
+
 static int buildMap(int table, const char* ext, const StrModule& mod, std::unordered_map<uint32_t, Named>* out,
                     std::unordered_map<uint32_t, Named>* props)
 {
@@ -164,8 +192,8 @@ static int buildMap(int table, const char* ext, const StrModule& mod, std::unord
         if (comp < 0 && anchor < 0) continue;
         uint32_t id = strFindSlot(mod, key.c_str());
         if (id == 0xFFFFFFFF) continue;
-        if (comp >= 0) { (*out)[id] = { file, res, comp }; ++n; }
-        else (*props)[id] = { file, res, anchor };
+        if (comp >= 0) { putNamed(out, id, file, res, comp); ++n; }
+        else putNamed(props, id, file, res, anchor);
     }
     return n;
 }
@@ -564,7 +592,7 @@ static void propsStep()
     if (!ped) return;
     PropLayout old = g_propLayout;
     InterlockedExchange(&g_propFound, 0);
-    if (discoverProps((uint8_t*)ped)) {
+    if (discoverProps((uint8_t*)ped) && g_pedForScan == ped) {
         const PropLayout& l = g_propLayout;
         LOG("PROPS", "prop object: depth %d (ped+0x%X -> +0x%X), %u bytes", l.depth, l.hop[0], l.hop[1], l.size);
         if (old.depth != l.depth || old.hop[0] != l.hop[0] || old.hop[1] != l.hop[1])
@@ -594,38 +622,57 @@ static void logLayout(const char* why)
     if (l.haveTxd) LOG("CLOTHES", "%slayout: textures @+0x%X in the same object", why, l.txdOff);
 }
 
+static std::string keyName(const Hotkey& k, const char* fallback) { return k.vk ? k.text : std::string(fallback); }
+
 bool clothesBackgroundStep()
 {
-    if (g_rescanReq) InterlockedExchange(&g_propRescanReq, 1);
+    const bool forced = g_rescanReq != 0;
+    if (forced) InterlockedExchange(&g_propRescanReq, 1);
     propsStep();
     tattoosBackground();
-    if (g_rescanReq) {
+
+    static void* lastPed = nullptr;
+    void* curPed = g_pedForScan;
+    if (curPed && curPed != lastPed) {
+        if (lastPed && !g_found && (g_attempts > 0 || g_slow)) {
+            LOG("CLOTHES", "character changed; searching at the fast rate again");
+            g_attempts = 0;
+            InterlockedExchange(&g_slow, 0);
+        }
+        lastPed = curPed;
+    }
+
+    if (forced) {
         InterlockedExchange(&g_rescanReq, 0);
         if (g_found) {
             InterlockedExchange(&g_rescanning, 1);
             Layout old = g_layout;
             void* ped = g_pedForScan;
-            bool ok = ped && discover((uint8_t*)ped);
+            bool ok = ped && discover((uint8_t*)ped) && g_pedForScan == ped;
             if (!ok) setLayout(old);
             const bool same = ok && old.depth == g_layout.depth && old.hop[0] == g_layout.hop[0] &&
                               old.hop[1] == g_layout.hop[1] && old.dwdOff == g_layout.dwdOff;
             if (!ok) LOG("CLOTHES", "rescan: search found nothing new, kept the previous layout");
             else if (same) LOG("CLOTHES", "rescan: layout unchanged");
             else logLayout("rescan: NEW ");
-            flow("OUTFIT", "Rescan done%s", !ok ? " (kept the previous result)" : (same ? "" : " (new location)"));
+            if (!ok)
+                flow("OUTFIT", "Rescan done: no other location found, the current one is kept and still in use. "
+                               "Fewer than 3 server clothing items may be worn right now.");
+            else flow("OUTFIT", "Rescan done%s", same ? ": location unchanged" : ": new location in use");
             g_near = NearMiss();
             InterlockedExchange(&g_rescanning, 0);
             InterlockedExchange(&g_fullWrite, 1);
             return true;
         }
-        if (g_gaveUp) {
-            LOG("CLOTHES", "rescan: searching again");
-            flow("OUTFIT", "Searching for the outfit again");
+        if (g_slow) {
+            LOG("CLOTHES", "rescan: searching at the fast rate again");
             g_attempts = 0;
-            InterlockedExchange(&g_gaveUp, 0);
+            InterlockedExchange(&g_slow, 0);
         }
+        flow("OUTFIT", "Searching for the outfit now");
     }
-    if (g_found || g_gaveUp) return true;
+    if (g_found) return true;
+    if (g_slow && GetTickCount64() < g_nextTry) return true;
 
     if (!g_mapsBuilt) {
         if (!strModuleFor("ydd", &g_yddMod) || !strModuleFor("ytd", &g_ytdMod)) {
@@ -640,7 +687,12 @@ bool clothesBackgroundStep()
 // Search only once the counts stop growing, so the maps hold the whole server list.
         bool stable = nd >= 50 && nd == g_lastYdd && nt == g_lastYtd;
         g_lastYdd = nd; g_lastYtd = nt;
-        if (!stable) return false;
+        if (!stable) {
+            if (forced)
+                flow("OUTFIT", "The server's clothing files are still loading. The outfit is searched for "
+                               "automatically once they are complete; no key press is needed.");
+            return false;
+        }
         g_yddRange = rangeOf(g_ydd);
         g_ytdRange = rangeOf(g_ytd);
         g_mapsBuilt = true;
@@ -651,6 +703,10 @@ bool clothesBackgroundStep()
     if (!ped) return false;
     ++g_attempts;
     if (discover((uint8_t*)ped)) {
+        if (g_pedForScan != ped) {
+            LOG("CLOTHES", "search %d: the character changed during the search; result dropped", g_attempts);
+            return false;
+        }
         logLayout("");
         InterlockedExchange(&g_fullWrite, 1);
         InterlockedExchange(&g_found, 1);
@@ -662,11 +718,24 @@ bool clothesBackgroundStep()
         LOG("CLOTHES", "search %d: not found; closest was %d slot(s) at depth %d (ped+0x%X -> +0x%X, array @+0x%X, %s)",
             g_attempts, g_near.matches, g_near.depth, g_near.hop0, g_near.hop1, g_near.off, g_near.w16 ? "16-bit" : "32-bit");
     g_near = NearMiss();
-    if (g_attempts >= 30) {
-        LOG("CLOTHES", "giving up after %d searches", g_attempts);
-        flow("OUTFIT", "Could not locate the outfit. Wear at least 3 server clothing items and press %s.",
-             g_set.rescanKey.vk ? g_set.rescanKey.text.c_str() : "the Rescan key");
-        InterlockedExchange(&g_gaveUp, 1);
+    const std::string snapKey = keyName(g_set.snapshotKey, "the Snapshot key");
+    const std::string rescanKey = keyName(g_set.rescanKey, "the Rescan key");
+    if (forced)
+        flow("OUTFIT", "Outfit not located: fewer than 3 server clothing items were recognized on your character. "
+                       "Make sure you are in game, not on the login or character-selection screen, and wear at least "
+                       "3 server clothing items, then press %s again.", rescanKey.c_str());
+    if (g_slow) {
+        g_nextTry = GetTickCount64() + kSlowInterval;
+        return true;
+    }
+    if (g_attempts >= kFastAttempts) {
+        LOG("CLOTHES", "no result after %d searches; searching once a minute from now on", g_attempts);
+        flow("OUTFIT", "Outfit not located yet: fewer than 3 server clothing items were recognized on your character. "
+                       "This is expected while on the login or character-selection screen. Asset Lister keeps "
+                       "searching once a minute. Once you are in game wearing at least 3 server clothing items, "
+                       "press %s or %s to search at once.", snapKey.c_str(), rescanKey.c_str());
+        InterlockedExchange(&g_slow, 1);
+        g_nextTry = GetTickCount64() + kSlowInterval;
         return true;
     }
     return false;
@@ -734,7 +803,10 @@ static std::string flowItem(const Worn& w)
     }
     std::string s = w.model ? fileOf(w.model) : std::string("(base game model)");
     if (w.tex) s += " + " + fileOf(w.tex);
-    s += "  (" + (w.model ? w.model->resource : w.tex->resource) + ")";
+    const Named* n = w.model ? w.model : w.tex;
+    s += "  (" + n->resource;
+    for (size_t i = 0; i < n->also.size(); ++i) s += (i ? ", " : ", also in: ") + n->also[i];
+    s += ")";
     return s;
 }
 
@@ -822,6 +894,9 @@ void clothesRequestRescan()
     }
 }
 
+bool clothesLocated() { return g_found != 0; }
+bool clothesReady() { return g_clothesKnown; }
+
 void clothesFrame(void* localPed)
 {
     g_pedForScan = localPed;   // the background search reads from this; a respawn changes it
@@ -878,10 +953,16 @@ std::string clothesSnapshotText()
     std::string out;
     out += "  CLOTHING\r\n  --------\r\n";
     if (!g_clothesKnown) {
-        out += g_gaveUp
-            ? "  Not located this session. Wear at least 3 server clothing items and press Rescan.\r\n"
-            : "  Not located yet. It is found a few minutes after joining while you wear\r\n"
-              "  at least 3 server clothing items; press Rescan to search again now.\r\n";
+        const std::string snapKey = keyName(g_set.snapshotKey, "the Snapshot key");
+        const std::string rescanKey = keyName(g_set.rescanKey, "the Rescan key");
+        if (!g_mapsBuilt)
+            out += "  Not located yet: the server's clothing files are still loading. This takes about\r\n"
+                   "  two minutes after joining. Press " + snapKey + " again after that.\r\n";
+        else
+            out += "  Not located: fewer than 3 server clothing items were recognized on your character.\r\n"
+                   "  This is expected while on the login or character-selection screen. Asset Lister\r\n"
+                   "  keeps searching once a minute. Once you are in game wearing at least 3 server\r\n"
+                   "  clothing items, press " + snapKey + " again, or " + rescanKey + " to search without a snapshot.\r\n";
     }
     else for (int i : kSlotOrder) block(out, std::string(kSlotName[i]) + " (" + kComp[i] + ")", g_cur[i]);
 
@@ -890,7 +971,8 @@ std::string clothesSnapshotText()
     if (g_propsKnown) for (int a : kAnchorOrder) if (g_curProp[a].model || g_curProp[a].dwdIdx) { block(out, std::string(kAnchorName[a]) + " (p_" + kAnchor[a] + ")", g_curProp[a]); any = true; }
     if (!any)
         out += g_propsKnown ? "  None worn.\r\n"
-                            : "  Not located yet. Found once you wear a server hat, glasses, watch...\r\n";
+                            : "  Not located yet. Props are located once you wear at least one server hat,\r\n"
+                              "  glasses, earring, watch or bracelet.\r\n";
 
     out += tattoosSnapshotText();
     return out;
