@@ -43,8 +43,8 @@ struct Named
 {
     std::string file;
     std::string resource;
-    int comp;                       // slot, or anchor for props
-    std::vector<std::string> also;  // other resources that stream the same file
+    int comp;   // slot, or anchor for props
+    std::vector<std::string> also;
 };
 
 static std::unordered_map<uint32_t, Named> g_ydd, g_ytd;   // global streaming index -> file
@@ -94,11 +94,11 @@ static Layout getLayout()
 }
 
 static volatile LONG g_found = 0;
-static volatile LONG g_slow = 0;       // the fast searches ended without a result: once a minute now
-static ULONGLONG g_nextTry = 0;        // background thread only
+static volatile LONG g_slow = 0;
+static ULONGLONG g_nextTry = 0;
 static void* volatile g_pedForScan = nullptr;
 static int g_attempts = 0;
-static const int kFastAttempts = 30;   // every 10 seconds, about 5 minutes
+static const int kFastAttempts = 30;
 static const ULONGLONG kSlowInterval = 60000;
 
 struct NearMiss { int matches = 0; int depth = -1; uint32_t hop0 = 0, hop1 = 0, off = 0; bool w16 = false; };
@@ -160,8 +160,6 @@ static bool parseRaw(const std::string& raw, const char* ext, std::string* key, 
     return true;
 }
 
-// Several resources can stream the same collection and file, which share one slot. The last one
-// registered is kept as the resource; the others are listed in "also".
 static void putNamed(std::unordered_map<uint32_t, Named>* map, uint32_t id, const std::string& file,
                      const std::string& res, int comp)
 {
@@ -594,7 +592,6 @@ static void propsStep()
     if (!ped) return;
     PropLayout old = g_propLayout;
     InterlockedExchange(&g_propFound, 0);
-    // A result read while the character changed is dropped: only the current ped is read.
     if (discoverProps((uint8_t*)ped) && g_pedForScan == ped) {
         const PropLayout& l = g_propLayout;
         LOG("PROPS", "prop object: depth %d (ped+0x%X -> +0x%X), %u bytes", l.depth, l.hop[0], l.hop[1], l.size);
@@ -634,8 +631,6 @@ bool clothesBackgroundStep()
     propsStep();
     tattoosBackground();
 
-    // A new character (respawn, model change, character selection) before the outfit is located:
-    // search at the fast rate again.
     static void* lastPed = nullptr;
     void* curPed = g_pedForScan;
     if (curPed && curPed != lastPed) {

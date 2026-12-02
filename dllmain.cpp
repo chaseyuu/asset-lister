@@ -31,8 +31,7 @@ static DWORD WINAPI Background(LPVOID)
                 streamHookHeartbeat();
                 if (minute == 2 || minute == 5) rawTableDump();
             }
-// From minute 2: every 10 seconds until the layout is found (once a minute after 30 tries),
-// and at once on the Rescan or Snapshot key.
+// From minute 2: every 10 seconds until the layout is found, and at once on the Rescan key.
             if (g_set.trackOutfit && tick >= 120 && (tick % 10 == 0 || clothesWantsStep()))
                 clothesBackgroundStep();
         }

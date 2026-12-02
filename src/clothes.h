@@ -4,14 +4,10 @@
 
 // Clothing and props of the local ped. Read only.
 
-// Background thread: builds the file maps and finds the layout. Until it is found it searches
-// every 10 seconds, then once a minute.
+// Background thread: builds the file maps and finds the layout.
 bool clothesBackgroundStep();
 
-// True once the outfit location is known. Any thread.
 bool clothesLocated();
-
-// True once the worn outfit has been read at least once. Frame thread.
 bool clothesReady();
 
 // True when a rescan was asked for.

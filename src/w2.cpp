@@ -386,8 +386,6 @@ static void writeSnapshot()
     flow("SNAPSHOT", "#%d saved to Outfits\\%s-Outfits.txt", g_snapshots, outStamp().c_str());
 }
 
-// The snapshot key before the outfit is located searches first and writes when the search
-// has finished or after a few seconds, whichever comes first.
 static ULONGLONG g_snapDue = 0;
 
 static void requestSnapshot()
